@@ -11,6 +11,7 @@
 #include "esp_timer.h"	 // For timestamp generation
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
+
 #include "freertos/task.h"
 #include "lwip/err.h"
 #include "lwip/sockets.h"
@@ -38,6 +39,7 @@ extern EventGroupHandle_t s_network_activity_event_group;
 
 extern RingbufHandle_t pcmBuffer;
 
+QueueHandle_t udpMssgBox;
 
 #define lifecycle_get_sender_destination_ip() "192.168.2.255" // PC
 #define lifecycle_get_sender_destination_port() 5006  // test , 

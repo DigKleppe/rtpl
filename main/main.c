@@ -133,19 +133,52 @@ typedef struct __attribute__((packed)) {
 	uint32_t ssrc;		// Synchronization source identifier
 } rtp_header_t;
 
+void playAudioTask(void *p) {
+	size_t item_size = 0;
+	uint8_t *item = NULL;
+	int ret;
+
+	do {
+		do {
+			item_size = 0;
+			vTaskDelay(pdMS_TO_TICKS(1));
+
+			// Try to receive up to a full chunk from the ring buffer
+			// Increased timeout to avoid missing data
+			item = (uint8_t *)xRingbufferReceiveUpTo(pcmBuffer, // Ring buffer populated by udp
+													 &item_size,
+													 pdMS_TO_TICKS(10), // Allow entire chunk (≈6ms) to arrive
+													 CONFIG_PCM_CHUNK_SIZE);
+		} while (item == 0);
+
+		ESP_LOGI(TAG, "ringbuffer read, %d", item_size);
+		vRingbufferReturnItem(pcmBuffer, (void *)item);
+
+		if (item_size == 0) {
+
+		} else {
+			ret = esp_codec_dev_write(s_play_dev, item, item_size);
+			if (ret != ESP_OK)
+				ESP_LOGE(TAG, "[echo] i2s write failed");
+		}
+	} while (1);
+}
+
 void rtpReceiveTask(void *p) {
 	size_t bytesRead;
 	rtp_header_t *rtpHeader;
-	while (1) {
-		uint8_t *item = (uint8_t *)xRingbufferReceiveUpTo(pcmBuffer, &bytesRead, pdMS_TO_TICKS(10), UDPBUFSIZE);
-		if (item) {
-			//	ESP_LOGI ( TAG, "bytes read %d", (int) bytesRead );
-			if (bytesRead) {
-				rtpHeader = (rtp_header_t *)item;
-				ESP_LOGI(TAG, "bytes: %d seqn %d  ts %ld:", (int)bytesRead, (int)htons(rtpHeader->seq_num), htonl(rtpHeader->timestamp));
-			}
+	uint8_t *udpData;
+	bool once = false;
+	udpMssg_t udpMssg;
 
-			vRingbufferReturnItem(pcmBuffer, (void *)item);
+	while (1) {
+		if (xQueueReceive(udpMssgBox, &udpMssg, pdMS_TO_TICKS(100))) {
+			rtpHeader = (rtp_header_t *)udpMssg.pBuf;
+			//	ESP_LOGI(TAG, "seqn %d  ts %ld:", (int)htons(rtpHeader->seq_num), htonl(rtpHeader->timestamp));
+			UBaseType_t res = xRingbufferSend(pcmBuffer, udpMssg.pBuf + sizeof(rtp_header_t), CONFIG_PCM_CHUNK_SIZE, 0);
+			if (res != pdTRUE) {
+				ESP_LOGE(TAG, "error writing ringbuffer");
+			}
 		}
 	}
 }
@@ -165,13 +198,18 @@ void app_main(void) {
 	}
 
 	pcmBuffer = xRingbufferCreate(RINGBUFSIZE, RINGBUF_TYPE_BYTEBUF);
+
 	if (pcmBuffer == NULL) {
-		printf("Failed to create ring buffer\n");
-	} else {
-		const udpTaskParams_t udpTaskParams = {.port = UDPRECEIVEPORT, .ringBuf = pcmBuffer};
-		xTaskCreate(udpServerTask, "udpServerTask", 1024 * 2, (void *)&udpTaskParams, 5, &udpServerTaskh);
+		ESP_LOGE(TAG, "Failed to create ring buffer");
+		return;
 	}
-	xTaskCreate(rtpReceiveTask, "rtpReceiveTask", 2000, NULL, 5, NULL);
+
+	const udpTaskParams_t udpTaskParams = {.port = UDPRECEIVEPORT};
+	xTaskCreate(udpServerTask, "udpServerTask", 1024 * 2, (void *)&udpTaskParams, 5, &udpServerTaskh);
+	//	}
+	vTaskDelay(pdMS_TO_TICKS(100)); //
+	xTaskCreate(rtpReceiveTask, "rtpReceiveTask", 2000, NULL, 4, NULL);
+	xTaskCreate(playAudioTask, "playAudioTask", 2000, NULL, 5, NULL);
 
 	//	xTaskCreate(timerTask, "timer", 2000, NULL, 5, NULL);
 	//	xTaskCreate(sendmusic, "rtp_sender", 8192, NULL, 5, NULL);
